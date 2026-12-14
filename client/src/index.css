@@ -1,0 +1,140 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-page: #fffbf5;
+  --bg-alt: #fff3e6;
+  --bg-card: #ffffff;
+  --bg-dark: #1a1a18;
+  --primary: #ff5c28;
+  --primary-hover: #e84a15;
+  --secondary: #ffc53d;
+  --accent-green: #1db87a;
+  --accent-pink: #ff6b9d;
+  --text-heading: #191817;
+  --text-body: #5a5650;
+  --text-muted: #9a948c;
+  --border-warm: #ede6da;
+}
+
+@layer base {
+  html {
+    background-color: #fffbf5;
+    color: #191817;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    background-color: #fffbf5;
+    color: #191817;
+    line-height: 1.6;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: 'Fraunces', Georgia, serif;
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background-color: #ffc53d;
+    color: #191817;
+  }
+}
+
+/* Warm transparency checkerboard for studio cutouts */
+.checkerboard {
+  background-color: #fffbf5;
+  background-image:
+    linear-gradient(45deg, #f3ece0 25%, transparent 25%),
+    linear-gradient(-45deg, #f3ece0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #f3ece0 75%),
+    linear-gradient(-45deg, transparent 75%, #f3ece0 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Subtle organic paper grain overlay */
+.grain-overlay {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  opacity: 0.03;
+  pointer-events: none;
+}
+
+/* Shimmer skeleton loader */
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #f6efe4 25%, #fff8ee 50%, #f6efe4 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+/* Marquee pause on hover */
+@keyframes marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: marquee 28s linear infinite;
+}
+.marquee-wrapper:hover .marquee-track {
+  animation-play-state: paused;
+}
+
+/* Marching ants dashed border for active drag-over upload zone */
+.marching-ants {
+  background-image:
+    linear-gradient(90deg, #ff5c28 50%, transparent 50%),
+    linear-gradient(90deg, #ff5c28 50%, transparent 50%),
+    linear-gradient(0deg, #ff5c28 50%, transparent 50%),
+    linear-gradient(0deg, #ff5c28 50%, transparent 50%);
+  background-repeat: repeat-x, repeat-x, repeat-y, repeat-y;
+  background-size: 14px 2.5px, 14px 2.5px, 2.5px 14px, 2.5px 14px;
+  background-position: 0 0, 100% 100%, 0 100%, 100% 0;
+  animation: marching 0.6s linear infinite;
+}
+
+/* Card hover utility */
+.studio-card-hover {
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s ease;
+}
+.studio-card-hover:hover {
+  transform: translateY(-6px) scale(1.01);
+  box-shadow: 0 20px 40px rgba(25, 24, 23, 0.08);
+}
+
+/* Warm scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #fffbf5;
+}
+::-webkit-scrollbar-thumb {
+  background: #dfd5c5;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c7baa6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

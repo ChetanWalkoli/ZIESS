@@ -1,0 +1,14 @@
+import api from './api';
+
+export const authService = {
+  googleLogin: (payload) => api.post('/auth/google', payload).then((r) => r.data),
+  register: (payload) => api.post('/auth/register', payload).then((r) => r.data),
+  login: (payload) => api.post('/auth/login', payload).then((r) => r.data),
+  forgotPassword: (email) => api.post('/auth/forgot-password', { email }).then((r) => r.data),
+  resetPassword: (payload) => api.post('/auth/reset-password', payload).then((r) => r.data),
+  getMe: () => api.get('/auth/me').then((r) => r.data),
+  logout: () => api.post('/auth/logout').then((r) => r.data),
+  listApiKeys: () => api.get('/auth/api-keys').then((r) => r.data),
+  createApiKey: (name) => api.post('/auth/api-keys', { name }).then((r) => r.data),
+  getHealth: () => api.get('/health').then((r) => r.data),
+};
