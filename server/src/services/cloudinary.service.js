@@ -8,29 +8,59 @@ function getPublicBaseUrl() {
   return (process.env.PUBLIC_BASE_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/$/, '');
 }
 
-async function uploadBuffer(buffer, { folder = 'originals', format = 'png', filename } = {}) {
+/**
+ * Inject Cloudinary transformation segment into a Cloudinary secure_url.
+ */
+function withCloudinaryTransform(url, transform) {
+  if (!url || !url.includes('/image/upload/')) return url;
+  return url.replace('/image/upload/', `/image/upload/${transform}/`);
+}
+
+function buildPreviewUrl(url) {
+  return withCloudinaryTransform(url, 'w_800,q_auto:good,f_auto');
+}
+
+function buildDownloadUrl(url, format = 'png') {
+  const fmt = String(format || 'png').toLowerCase();
+  if (fmt === 'jpg' || fmt === 'jpeg') {
+    return withCloudinaryTransform(url, 'f_jpg,q_auto:best,b_rgb:FFFFFF');
+  }
+  if (fmt === 'webp') {
+    return withCloudinaryTransform(url, 'f_webp,q_auto:best');
+  }
+  return withCloudinaryTransform(url, 'f_png,q_auto:best,fl_preserve_transparency');
+}
+
+async function uploadBuffer(buffer, { folder = 'originals', format = 'png', filename, preserveTransparency = false } = {}) {
   const safeName = filename || `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${format}`;
 
   if (isCloudinaryConfigured) {
     return new Promise((resolve, reject) => {
-      const stream = cloudinary.uploader.upload_stream(
-        {
-          folder: `zeiss/${folder}`,
-          resource_type: 'image',
-          format,
-        },
-        (error, result) => {
-          if (error) return reject(error);
-          resolve({
-            url: result.secure_url,
-            publicId: result.public_id,
-            width: result.width,
-            height: result.height,
-            bytes: result.bytes,
-            provider: 'cloudinary',
-          });
-        }
-      );
+      const uploadOptions = {
+        folder: `zeiss/${folder}`,
+        resource_type: 'image',
+        quality: 'auto:best',
+      };
+      if (preserveTransparency || format === 'png') {
+        uploadOptions.format = 'png';
+      } else {
+        uploadOptions.fetch_format = 'auto';
+      }
+
+      const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
+        if (error) return reject(error);
+        const fullUrl = result.secure_url;
+        resolve({
+          url: fullUrl,
+          previewUrl: buildPreviewUrl(fullUrl),
+          downloadUrl: buildDownloadUrl(fullUrl, format),
+          publicId: result.public_id,
+          width: result.width,
+          height: result.height,
+          bytes: result.bytes,
+          provider: 'cloudinary',
+        });
+      });
       stream.end(buffer);
     });
   }
@@ -41,9 +71,12 @@ async function uploadBuffer(buffer, { folder = 'originals', format = 'png', file
   }
   const fullPath = path.join(targetDir, safeName);
   fs.writeFileSync(fullPath, buffer);
+  const localUrl = `${getPublicBaseUrl()}/uploads/${folder}/${safeName}`;
 
   return {
-    url: `${getPublicBaseUrl()}/uploads/${folder}/${safeName}`,
+    url: localUrl,
+    previewUrl: localUrl,
+    downloadUrl: localUrl,
     localPath: fullPath,
     bytes: buffer.length,
     provider: 'local',
@@ -53,7 +86,6 @@ async function uploadBuffer(buffer, { folder = 'originals', format = 'png', file
 async function fetchUrlAsBuffer(url) {
   if (!url) throw new Error('Image URL is required');
 
-  // Check if it points to our local /uploads directory
   const uploadsMarker = '/uploads/';
   const idx = url.indexOf(uploadsMarker);
   if (idx !== -1 && (url.includes('localhost') || url.includes('127.0.0.1') || url.startsWith('/uploads/'))) {
@@ -77,4 +109,10 @@ async function fetchUrlAsBuffer(url) {
   return Buffer.from(arrayBuffer);
 }
 
-module.exports = { uploadBuffer, fetchUrlAsBuffer, getPublicBaseUrl };
+module.exports = {
+  uploadBuffer,
+  fetchUrlAsBuffer,
+  getPublicBaseUrl,
+  buildPreviewUrl,
+  buildDownloadUrl,
+};

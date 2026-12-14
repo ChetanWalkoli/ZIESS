@@ -19,6 +19,7 @@ const PRESETS = [
 export default function ProductTool() {
   const [uploaded, setUploaded] = useState(null);
   const [preset, setPreset] = useState('amazon');
+  const [keepNaturalShadow, setKeepNaturalShadow] = useState(true);
   const [result, setResult] = useState(null);
   const [processing, setProcessing] = useState(false);
   const setCredits = useCreditStore((s) => s.setCredits);
@@ -27,7 +28,11 @@ export default function ProductTool() {
     if (!uploaded?._id) return;
     try {
       setProcessing(true);
-      const res = await agentService.quickPrompt({ imageId: uploaded._id, chip: preset });
+      const res = await agentService.quickPrompt({
+        imageId: uploaded._id,
+        chip: preset,
+        keepNaturalShadow,
+      });
       setResult(res.image);
       if (typeof res.credits === 'number') setCredits(res.credits);
       toast.success('Seller studio render complete');
@@ -84,6 +89,15 @@ export default function ProductTool() {
                   </div>
                 </button>
               ))}
+              <label className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-[#FFFBF5] border border-[#EDE6DA] text-xs text-[#5A5650] cursor-pointer select-none">
+                <span>Keep Natural Shadow</span>
+                <input
+                  type="checkbox"
+                  checked={keepNaturalShadow}
+                  onChange={(e) => setKeepNaturalShadow(e.target.checked)}
+                  className="w-4 h-4 accent-[#FF5C28] cursor-pointer"
+                />
+              </label>
               <Button variant="primary" size="lg" className="w-full" disabled={processing} onClick={runStudio}>
                 {processing ? 'Rendering listing...' : 'Render Listing Photo (2 credits)'}
               </Button>

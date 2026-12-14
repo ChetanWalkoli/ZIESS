@@ -298,7 +298,12 @@ const store = {
       userId: String(data.userId),
       originalUrl: data.originalUrl,
       processedUrl: data.processedUrl || data.originalUrl,
-      thumbnailUrl: data.thumbnailUrl || data.processedUrl || data.originalUrl,
+      previewUrl: data.previewUrl || data.processedUrl || data.originalUrl,
+      thumbnailUrl: data.thumbnailUrl || data.previewUrl || data.processedUrl || data.originalUrl,
+      inputHash: data.inputHash || '',
+      qualityMode: data.qualityMode || 'balanced',
+      provider: data.provider || '',
+      processingMs: data.processingMs || 0,
       type: data.type || 'upload',
       prompt: data.prompt || '',
       agentSteps: data.agentSteps || [],
@@ -315,6 +320,31 @@ const store = {
     db.images.unshift(img);
     saveLocalDB();
     return toPlain(img);
+  },
+  async findCachedBgRemove(inputHash, qualityMode = 'balanced') {
+    if (!inputHash) return null;
+    if (isMongoConnected()) {
+      return toPlain(
+        await Image.findOne({
+          inputHash,
+          qualityMode,
+          type: 'bg-remove',
+          status: 'done',
+          processedUrl: { $ne: '' },
+        }).sort({ createdAt: -1 })
+      );
+    }
+    const db = loadLocalDB();
+    return toPlain(
+      db.images.find(
+        (i) =>
+          i.inputHash === inputHash &&
+          i.qualityMode === qualityMode &&
+          i.type === 'bg-remove' &&
+          i.status === 'done' &&
+          Boolean(i.processedUrl)
+      )
+    );
   },
   async findImageById(id) {
     if (isMongoConnected()) return toPlain(await Image.findById(id));

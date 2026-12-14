@@ -1,11 +1,13 @@
 function errorMiddleware(err, req, res, next) {
-  console.error('[Server Error]', err.message);
+  const step = `${req.method} ${req.originalUrl}`;
+  console.error(`server error [${step}]: ${err.message}`);
   if (err.name === 'MulterError') {
-    return res.status(400).json({ error: `Upload error: ${err.message}` });
+    return res.status(400).json({ success: false, error: `Upload error: ${err.message}` });
   }
   const status = err.statusCode || err.status || 500;
   res.status(status).json({
-    error: err.message || 'Internal server error',
+    success: false,
+    error: err.message || `Unhandled error at ${step}`,
   });
 }
 

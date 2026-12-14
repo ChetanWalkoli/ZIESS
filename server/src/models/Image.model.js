@@ -16,7 +16,12 @@ const imageSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     originalUrl: { type: String, required: true },
     processedUrl: { type: String, default: '' },
+    previewUrl: { type: String, default: '' },
     thumbnailUrl: { type: String, default: '' },
+    inputHash: { type: String, index: true, default: '' },
+    qualityMode: { type: String, enum: ['fast', 'balanced', 'high'], default: 'balanced' },
+    provider: { type: String, default: '' },
+    processingMs: { type: Number, default: 0 },
     type: {
       type: String,
       enum: ['upload', 'bg-remove', 'upscale', 'passport', 'product', 'thumbnail', 'headshot', 'agent', 'manual', 'batch'],

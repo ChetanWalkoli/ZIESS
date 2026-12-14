@@ -50,7 +50,7 @@ app.get('/api/health', (req, res) => {
       storage: isCloudinaryConfigured ? 'cloudinary' : 'local-uploads-fallback',
       agentBrain: isGeminiConfigured ? 'gemini-2.0-flash' : 'hinglish-planner-fallback',
       bgRemoval: isHFConfigured()
-        ? 'huggingface-rmbg-1.4'
+        ? 'huggingface-rmbg-2.0'
         : isReplicateConfigured()
           ? 'replicate-rembg'
           : 'sharp-local-matte-fallback',

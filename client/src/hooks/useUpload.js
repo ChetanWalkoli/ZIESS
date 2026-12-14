@@ -10,8 +10,8 @@ export function useUpload() {
   const uploadFile = async (file) => {
     try {
       setUploading(true);
-      const { image } = await imageService.uploadFile(file);
-      setCurrentImage(image);
+      const { image, diagnostics } = await imageService.uploadFile(file);
+      setCurrentImage(image, diagnostics);
       toast.success('Photo loaded into studio');
       return image;
     } catch (err) {
@@ -25,8 +25,8 @@ export function useUpload() {
   const uploadUrl = async (url) => {
     try {
       setUploading(true);
-      const { image } = await imageService.uploadUrl(url);
-      setCurrentImage(image);
+      const { image, diagnostics } = await imageService.uploadUrl(url);
+      setCurrentImage(image, diagnostics);
       toast.success('Image imported from URL');
       return image;
     } catch (err) {
@@ -40,8 +40,8 @@ export function useUpload() {
   const uploadDataUrl = async (dataUrl) => {
     try {
       setUploading(true);
-      const { image } = await imageService.uploadDataUrl(dataUrl);
-      setCurrentImage(image);
+      const { image, diagnostics } = await imageService.uploadDataUrl(dataUrl);
+      setCurrentImage(image, diagnostics);
       toast.success('Sample photo loaded');
       return image;
     } catch (err) {

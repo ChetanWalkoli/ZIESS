@@ -26,9 +26,14 @@ export default function BeforeAfterSlider({
   adjustments,
   width,
   height,
-  maxHeight = '64vh',
+  maxHeight = '58vh',
   beforeLabel = 'Before',
   afterLabel = 'After',
+  previewBackdrop = 'transparent',
+  customBackdropColor = '#FFF3E6',
+  zoom = 100,
+  fitToScreen = true,
+  zoomFocusEdge = false,
 }) {
   const activeFilterObj = FILTER_PRESETS.find((f) => f.id === adjustments?.filter);
   const customCss = [
@@ -40,32 +45,61 @@ export default function BeforeAfterSlider({
     .filter(Boolean)
     .join(' ');
 
+  const backdropStyle =
+    previewBackdrop === 'white'
+      ? { backgroundColor: '#FFFFFF' }
+      : previewBackdrop === 'custom'
+        ? { backgroundColor: customBackdropColor }
+        : {};
+
+  const backdropClass = previewBackdrop === 'transparent' ? 'checkerboard' : '';
+  const scaleFactor = fitToScreen ? 1 : zoom / 100;
+
   return (
-    <div className="relative w-full h-full flex flex-col items-center justify-center p-4">
-      <div className="relative max-w-full rounded-2xl overflow-hidden border border-[#EDE6DA] checkerboard shadow-[0_20px_50px_rgba(25,24,23,0.08)] cursor-ew-resize">
-        <ReactCompareSlider
-          handle={<OrangeDragHandle />}
-          itemOne={
-            <ReactCompareSliderImage
+    <div className="relative w-full h-full flex flex-col items-center justify-center p-3 overflow-auto">
+      <div
+        className={`relative max-w-full rounded-2xl overflow-hidden border border-[#EDE6DA] shadow-[0_20px_50px_rgba(25,24,23,0.08)] cursor-ew-resize ${backdropClass}`}
+        style={backdropStyle}
+      >
+        <div
+          style={{
+            transform: `scale(${scaleFactor})`,
+            transformOrigin: zoomFocusEdge ? '50% 18%' : 'center center',
+            transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          {previewBackdrop === 'original' ? (
+            <img
               src={originalUrl}
               alt="Original photo"
               style={{ maxHeight, width: 'auto', objectFit: 'contain' }}
             />
-          }
-          itemTwo={
-            <ReactCompareSliderImage
-              src={processedUrl || originalUrl}
-              alt="Edited photo"
-              style={{
-                maxHeight,
-                width: 'auto',
-                objectFit: 'contain',
-                filter: customCss || undefined,
-              }}
+          ) : (
+            <ReactCompareSlider
+              handle={<OrangeDragHandle />}
+              itemOne={
+                <ReactCompareSliderImage
+                  src={originalUrl}
+                  alt="Original photo"
+                  style={{ maxHeight, width: 'auto', objectFit: 'contain' }}
+                />
+              }
+              itemTwo={
+                <ReactCompareSliderImage
+                  src={processedUrl || originalUrl}
+                  alt="Edited photo"
+                  style={{
+                    maxHeight,
+                    width: 'auto',
+                    objectFit: 'contain',
+                    filter: customCss || undefined,
+                  }}
+                />
+              }
+              style={{ maxHeight }}
             />
-          }
-          style={{ maxHeight }}
-        />
+          )}
+        </div>
 
         <div className="pointer-events-none absolute top-3.5 left-3.5 px-3 py-1 rounded-full bg-[#1A1A18]/85 text-[#FFFBF5] font-mono text-[11px] font-medium">
           {beforeLabel}
@@ -76,8 +110,8 @@ export default function BeforeAfterSlider({
       </div>
 
       {width > 0 && height > 0 && (
-        <div className="mt-3 font-mono text-[11px] text-[#9A948C]">
-          {width} × {height} px · Drag the orange handle to compare
+        <div className="mt-2.5 font-mono text-[11px] text-[#9A948C]">
+          {width} × {height} px · {fitToScreen ? 'Fit' : `${zoom}%`}
         </div>
       )}
     </div>

@@ -12,26 +12,56 @@ import { useCreditStore } from '../../store/creditStore';
 export default function Toolbar() {
   const {
     currentImage,
+    qualityMode,
+    keepNaturalShadow,
+    setKeepNaturalShadow,
     processing,
     setProcessing,
+    setLoadingStep,
     setProcessedResult,
+    setLastError,
     adjustments,
     setAdjustments,
     resetAdjustments,
   } = useEditorStore();
   const setCredits = useCreditStore((s) => s.setCredits);
 
-  const handleRemoveBg = async () => {
+  const handleRemoveBg = async (forceFallback = false) => {
     if (!currentImage?._id) return;
+    setLastError('');
+    setProcessing(true, 'AI Cutting (RMBG-2.0)...', 1);
+    const refineTimer = setTimeout(() => {
+      setLoadingStep(2);
+    }, 1400);
+
     try {
-      setProcessing(true, 'Removing background...');
-      const res = await imageService.removeBg({ imageId: currentImage._id });
-      setProcessedResult({ image: res.image });
+      const res = await imageService.removeBg({
+        imageId: currentImage._id,
+        qualityMode,
+        keepNaturalShadow,
+        forceFallback,
+      });
+      setLoadingStep(3);
+      setProcessedResult({
+        image: res.image,
+        processingMs: res.processingMs,
+        provider: res.provider,
+        cached: res.cached,
+        isLowLight: res.isLowLight,
+      });
       if (typeof res.credits === 'number') setCredits(res.credits);
-      toast.success('Background removed (1 credit)');
+      if (res.cached) {
+        toast.success('Instant cached cutout (0 credits used)');
+      } else {
+        const secs = ((res.processingMs || 1000) / 1000).toFixed(1);
+        toast.success(`Background removed in ${secs}s (1 credit)`);
+      }
     } catch (err) {
-      toast.error(err.response?.data?.error || 'Background removal failed');
+      const msg = err.response?.data?.error || 'Background removal failed';
+      setLastError(msg);
+      toast.error(msg);
     } finally {
+      clearTimeout(refineTimer);
       setProcessing(false);
     }
   };
@@ -39,7 +69,7 @@ export default function Toolbar() {
   const applyServerEdit = async (payload, label) => {
     if (!currentImage?._id) return;
     try {
-      setProcessing(true, label);
+      setProcessing(true, label, 2);
       const res = await imageService.edit({ imageId: currentImage._id, ...payload });
       setProcessedResult({ image: res.image, sheetUrl: res.sheetUrl || '' });
       toast.success(`${label} applied`);
@@ -53,16 +83,27 @@ export default function Toolbar() {
   return (
     <div className="p-4 space-y-6 overflow-y-auto h-full bg-white">
       {/* One-Click BG Removal */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-[#191817]">Background Cutout</span>
-          <Badge tone="accent">1 credit</Badge>
+          <Badge tone="accent">1 credit · {qualityMode}</Badge>
         </div>
+
+        <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFFBF5] border border-[#EDE6DA] text-xs text-[#5A5650] cursor-pointer select-none">
+          <span>Keep Natural Shadow</span>
+          <input
+            type="checkbox"
+            checked={keepNaturalShadow}
+            onChange={(e) => setKeepNaturalShadow(e.target.checked)}
+            className="w-4 h-4 accent-[#FF5C28] rounded cursor-pointer"
+          />
+        </label>
+
         <Button
           variant="primary"
           className="w-full"
           disabled={processing || !currentImage}
-          onClick={handleRemoveBg}
+          onClick={() => handleRemoveBg(false)}
         >
           <Scissors className="w-4 h-4" strokeWidth={2} />
           Remove Background

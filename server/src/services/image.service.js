@@ -15,69 +15,346 @@ function escapeXml(str = '') {
     .replace(/'/g, '&apos;');
 }
 
-/**
- * Local smart border-matte background removal using Sharp raw pixels.
- * Samples the 4 corners to estimate dominant backdrop color and feathers edge alpha.
- */
-async function removeBackgroundLocal(buffer) {
-  const img = sharp(buffer).ensureAlpha();
-  const { data, info } = await img.raw().toBuffer({ resolveWithObject: true });
-  const { width, height, channels } = info;
-  const out = Buffer.from(data);
+const QUALITY_MAX_DIM = {
+  fast: 800,
+  balanced: 1500,
+  high: 2000,
+};
 
-  // Sample 4 corner patches (8x8) to estimate background RGB
-  const sampleCoords = [
-    [2, 2],
-    [Math.max(2, width - 6), 2],
-    [2, Math.max(2, height - 6)],
-    [Math.max(2, width - 6), Math.max(2, height - 6)],
-  ];
-  let rSum = 0;
-  let gSum = 0;
-  let bSum = 0;
-  let count = 0;
-  for (const [sx, sy] of sampleCoords) {
-    for (let dy = 0; dy < 4 && sy + dy < height; dy++) {
-      for (let dx = 0; dx < 4 && sx + dx < width; dx++) {
-        const idx = ((sy + dy) * width + (sx + dx)) * channels;
-        rSum += data[idx];
-        gSum += data[idx + 1];
-        bSum += data[idx + 2];
-        count++;
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10MB
+
+/**
+ * Prepare input photo for AI models without destroying resolution:
+ * - Never downscales to 300px/512px
+ * - Caps at quality preset (800 / 1500 / 2000px), preserving original if smaller
+ * - Converts WEBP to PNG before sending to AI
+ * - Compresses >10MB files gently at quality 90
+ */
+async function prepareImageForAI(buffer, qualityMode = 'balanced') {
+  const mode = QUALITY_MAX_DIM[qualityMode] ? qualityMode : 'balanced';
+  const maxDim = QUALITY_MAX_DIM[mode];
+
+  const meta = await sharp(buffer).metadata();
+  const origWidth = meta.width || 1000;
+  const origHeight = meta.height || 1000;
+
+  let pipeline = sharp(buffer).rotate(); // honor EXIF orientation
+  if (origWidth > maxDim || origHeight > maxDim) {
+    pipeline = pipeline.resize(maxDim, maxDim, {
+      fit: 'inside',
+      withoutEnlargement: true,
+      kernel: sharp.kernel.lanczos3,
+    });
+  }
+
+  let preparedBuffer = await pipeline.png({ compressionLevel: 6 }).toBuffer();
+
+  // If > 10MB, gently encode at JPEG quality 90 to satisfy model payload limits
+  if (preparedBuffer.length > MAX_UPLOAD_BYTES) {
+    preparedBuffer = await sharp(preparedBuffer).jpeg({ quality: 90 }).toBuffer();
+  }
+
+  const preparedMeta = await sharp(preparedBuffer).metadata();
+  const stats = await sharp(preparedBuffer).stats();
+  const meanBrightness = Math.round(
+    stats.channels.slice(0, 3).reduce((acc, c) => acc + c.mean, 0) / 3
+  );
+
+  return {
+    buffer: preparedBuffer,
+    origWidth,
+    origHeight,
+    width: preparedMeta.width || origWidth,
+    height: preparedMeta.height || origHeight,
+    meanBrightness,
+    isLowLight: meanBrightness < 55,
+    qualityMode: mode,
+  };
+}
+
+/**
+ * Photoroom-grade Sharp.js alpha matte refinement:
+ * - Upscales low-res AI alpha mask to match full-res sharp source RGB pixels
+ * - 1px morphological close to remove interior holes
+ * - 1px soft alpha feather (preserves 0-255 soft alpha for hair/fur, NO >127 threshold)
+ * - White/grey fringe color decontamination on semi-transparent edges
+ * - Optional subtle natural contact shadow for product shots
+ */
+async function refineAlphaMatte(cutoutBuffer, fullResSourceBuffer, { keepNaturalShadow = false } = {}) {
+  const start = Date.now();
+  const srcRaw = await sharp(fullResSourceBuffer)
+    .rotate()
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const { width, height } = srcRaw.info;
+
+  // Align cutout mask to exact source resolution using Lanczos3 (keeps hair soft & sharp)
+  const maskRaw = await sharp(cutoutBuffer)
+    .ensureAlpha()
+    .resize(width, height, { fit: 'fill', kernel: sharp.kernel.lanczos3 })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const pixelCount = width * height;
+  const alpha = new Uint8Array(pixelCount);
+  for (let i = 0; i < pixelCount; i++) {
+    alpha[i] = maskRaw.data[i * 4 + 3];
+  }
+
+  // Step A: 1px Morphological Close (fill isolated 1px interior holes without eroding hair)
+  const closed = new Uint8Array(alpha);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      if (alpha[idx] >= 180) continue;
+      let solidNeighbors = 0;
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const na = alpha[(y + dy) * width + (x + dx)];
+          if (na > 205) solidNeighbors++;
+          sum += na;
+        }
+      }
+      if (solidNeighbors >= 6) {
+        closed[idx] = Math.min(255, Math.round(sum / 8));
       }
     }
   }
-  const bgR = rSum / count;
-  const bgG = gSum / count;
-  const bgB = bSum / count;
 
-  // Thresholds tuned to preserve center subject while stripping uniform/near-uniform backdrops
-  const hardCut = 34;
-  const softFeather = 68;
-  const cx = width / 2;
-  const cy = height / 2;
+  // Step B: 1px Soft Feather along transition edges (keeps 0-255 soft alpha, no hard cut)
+  const feathered = new Uint8Array(closed);
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
+      const idx = y * width + x;
+      const a = closed[idx];
+      if (a <= 4 || a >= 251) continue;
+      // 3x3 Gaussian weights: center 4, cardinal 2, diagonal 1 (sum = 16)
+      const g =
+        closed[idx] * 4 +
+        closed[idx - 1] * 2 +
+        closed[idx + 1] * 2 +
+        closed[idx - width] * 2 +
+        closed[idx + width] * 2 +
+        closed[idx - width - 1] +
+        closed[idx - width + 1] +
+        closed[idx + width - 1] +
+        closed[idx + width + 1];
+      feathered[idx] = Math.round(g / 16);
+    }
+  }
 
+  // Step C: Compose full-res original RGB + refined soft alpha + White Fringe Decontamination
+  const out = Buffer.allocUnsafe(pixelCount * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * channels;
-      const dr = data[idx] - bgR;
-      const dg = data[idx + 1] - bgG;
-      const db = data[idx + 2] - bgB;
-      const dist = Math.sqrt(dr * dr + dg * dg + db * db);
+      const idx = y * width + x;
+      const p4 = idx * 4;
+      const a = feathered[idx];
 
-      // Normalized radial distance from center — be gentler near center subject
-      const nx = (x - cx) / (width * 0.5);
-      const ny = (y - cy) / (height * 0.5);
-      const radial = Math.sqrt(nx * nx + ny * ny);
-      const effectiveHard = radial < 0.45 ? hardCut * 0.55 : hardCut;
-      const effectiveSoft = radial < 0.45 ? softFeather * 0.65 : softFeather;
+      let r = srcRaw.data[p4];
+      let g = srcRaw.data[p4 + 1];
+      let b = srcRaw.data[p4 + 2];
 
-      if (dist < effectiveHard) {
-        out[idx + 3] = 0;
-      } else if (dist < effectiveSoft) {
-        const alphaScale = (dist - effectiveHard) / (effectiveSoft - effectiveHard);
-        out[idx + 3] = Math.round(data[idx + 3] * alphaScale);
+      // Decontaminate white/grey spill on semi-transparent boundary pixels
+      if (a > 6 && a < 235) {
+        let fr = 0;
+        let fg = 0;
+        let fb = 0;
+        let count = 0;
+        const rad = 2;
+        for (let dy = -rad; dy <= rad; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= height) continue;
+          for (let dx = -rad; dx <= rad; dx++) {
+            const nx = x + dx;
+            if (nx < 0 || nx >= width) continue;
+            const nIdx = ny * width + nx;
+            if (feathered[nIdx] >= 235) {
+              const np4 = nIdx * 4;
+              fr += srcRaw.data[np4];
+              fg += srcRaw.data[np4 + 1];
+              fb += srcRaw.data[np4 + 2];
+              count++;
+            }
+          }
+        }
+        if (count > 0) {
+          const avgR = fr / count;
+          const avgG = fg / count;
+          const avgB = fb / count;
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          const fgLuma = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
+          // If edge pixel is noticeably brighter/whiter than true foreground, pull spill away
+          const spillFactor = luma > fgLuma + 18 ? Math.min(0.85, (235 - a) / 210) : Math.min(0.45, (235 - a) / 240);
+          r = Math.round(r * (1 - spillFactor) + avgR * spillFactor);
+          g = Math.round(g * (1 - spillFactor) + avgG * spillFactor);
+          b = Math.round(b * (1 - spillFactor) + avgB * spillFactor);
+        }
       }
+
+      out[p4] = r;
+      out[p4 + 1] = g;
+      out[p4 + 2] = b;
+      out[p4 + 3] = a;
+    }
+  }
+
+  let finalBuf = await sharp(out, { raw: { width, height, channels: 4 } })
+    .png({ compressionLevel: 6 })
+    .toBuffer();
+
+  // Step D: Optional Natural Product Contact Shadow preserved on transparent PNG
+  if (keepNaturalShadow) {
+    let minX = width;
+    let maxX = 0;
+    let maxY = 0;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (feathered[y * width + x] > 180) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX > minX && maxY > 0) {
+      const cx = Math.round((minX + maxX) / 2);
+      const rx = Math.max(20, Math.round((maxX - minX) * 0.44));
+      const ry = Math.max(8, Math.round(height * 0.032));
+      const cy = Math.min(height - ry - 2, maxY + Math.round(ry * 0.2));
+      const shadowSvg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <radialGradient id="nsh" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#000000" stop-opacity="0.28"/>
+            <stop offset="60%" stop-color="#000000" stop-opacity="0.10"/>
+            <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="url(#nsh)"/>
+      </svg>`;
+      finalBuf = await sharp(Buffer.from(shadowSvg))
+        .composite([{ input: finalBuf }])
+        .png({ compressionLevel: 6 })
+        .toBuffer();
+    }
+  }
+
+  return { buffer: finalBuf, width, height, refineMs: Date.now() - start };
+}
+
+/**
+ * Connected-component border flood-fill emergency fallback matte (when all external AI APIs fail).
+ * Only removes pixels connected to outer borders so interior subject whites are NEVER erased.
+ */
+async function removeBackgroundLocal(buffer) {
+  const img = sharp(buffer).rotate().ensureAlpha();
+  const { data, info } = await img.raw().toBuffer({ resolveWithObject: true });
+  const { width, height, channels } = info;
+  const pixelCount = width * height;
+  const out = Buffer.from(data);
+
+  // Sample border perimeter colors (top, bottom, left, right)
+  let rSum = 0;
+  let gSum = 0;
+  let bSum = 0;
+  let bCount = 0;
+  const stepX = Math.max(1, Math.floor(width / 24));
+  const stepY = Math.max(1, Math.floor(height / 24));
+  for (let x = 0; x < width; x += stepX) {
+    for (const y of [1, Math.max(1, height - 2)]) {
+      const p = (y * width + x) * channels;
+      rSum += data[p];
+      gSum += data[p + 1];
+      bSum += data[p + 2];
+      bCount++;
+    }
+  }
+  for (let y = 0; y < height; y += stepY) {
+    for (const x of [1, Math.max(1, width - 2)]) {
+      const p = (y * width + x) * channels;
+      rSum += data[p];
+      gSum += data[p + 1];
+      bSum += data[p + 2];
+      bCount++;
+    }
+  }
+  const bgR = rSum / Math.max(1, bCount);
+  const bgG = gSum / Math.max(1, bCount);
+  const bgB = bSum / Math.max(1, bCount);
+
+  const visited = new Uint8Array(pixelCount);
+  const bgMask = new Uint8Array(pixelCount);
+  const queue = new Int32Array(pixelCount);
+  let head = 0;
+  let tail = 0;
+
+  const hardTol = 42;
+  const softTol = 74;
+
+  const colorDist = (idx) => {
+    const p = idx * channels;
+    const dr = data[p] - bgR;
+    const dg = data[p + 1] - bgG;
+    const db = data[p + 2] - bgB;
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+
+  // Seed flood fill from all 4 outer edges
+  const trySeed = (x, y) => {
+    const idx = y * width + x;
+    if (visited[idx]) return;
+    if (colorDist(idx) <= softTol) {
+      visited[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+  for (let x = 0; x < width; x++) {
+    trySeed(x, 0);
+    trySeed(x, height - 1);
+  }
+  for (let y = 0; y < height; y++) {
+    trySeed(0, y);
+    trySeed(width - 1, y);
+  }
+
+  while (head < tail) {
+    const cur = queue[head++];
+    const dist = colorDist(cur);
+    bgMask[cur] = dist <= hardTol ? 255 : Math.round(((softTol - dist) / (softTol - hardTol)) * 255);
+
+    const cx = cur % width;
+    const cy = (cur - cx) / width;
+    const pCur = cur * channels;
+
+    const neighbors = [
+      cx > 0 ? cur - 1 : -1,
+      cx < width - 1 ? cur + 1 : -1,
+      cy > 0 ? cur - width : -1,
+      cy < height - 1 ? cur + width : -1,
+    ];
+    for (const n of neighbors) {
+      if (n < 0 || visited[n]) continue;
+      const nDist = colorDist(n);
+      const pN = n * channels;
+      const localDiff = Math.sqrt(
+        (data[pN] - data[pCur]) ** 2 +
+          (data[pN + 1] - data[pCur + 1]) ** 2 +
+          (data[pN + 2] - data[pCur + 2]) ** 2
+      );
+      if (nDist <= softTol && localDiff < 36) {
+        visited[n] = 1;
+        queue[tail++] = n;
+      }
+    }
+  }
+
+  for (let i = 0; i < pixelCount; i++) {
+    if (bgMask[i] > 0) {
+      out[i * channels + 3] = Math.max(0, Math.round((out[i * channels + 3] * (255 - bgMask[i])) / 255));
     }
   }
 
@@ -265,12 +542,13 @@ async function addTextOverlay(buffer, { text = 'ZEISS STUDIO', subtitle = '', ba
     .toBuffer();
 }
 
-async function addWatermark(buffer, label = 'ZEISS STUDIO') {
+async function addWatermark(buffer, label = 'Made with ZEISS') {
   const meta = await sharp(buffer).metadata();
   const width = meta.width || 1000;
   const height = meta.height || 1000;
+  const fontSize = Math.max(12, Math.min(20, Math.round(width * 0.016)));
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
-    <text x="${width - 24}" y="${height - 20}" text-anchor="end" fill="#FFFFFF" fill-opacity="0.55" font-family="monospace" font-size="18" font-weight="600">${escapeXml(label)}</text>
+    <text x="${width - 18}" y="${height - 16}" text-anchor="end" fill="#1A1A18" fill-opacity="0.20" font-family="sans-serif" font-size="${fontSize}" font-weight="600">${escapeXml(label)}</text>
   </svg>`;
   return sharp(buffer)
     .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
@@ -385,6 +663,8 @@ async function createZipFromItems(items, batchId) {
 }
 
 module.exports = {
+  prepareImageForAI,
+  refineAlphaMatte,
   removeBackgroundLocal,
   changeBackground,
   addContactShadow,

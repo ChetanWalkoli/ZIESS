@@ -27,7 +27,7 @@ async function executeAgentRequest(req, res, next, resolvedPrompt) {
       });
     }
 
-    const { imageId, imageUrl, generateSheet } = req.body || {};
+    const { imageId, imageUrl, generateSheet, keepNaturalShadow, qualityMode } = req.body || {};
     let existing = imageId ? await store.findImageById(imageId) : null;
     let sourceUrl = existing?.originalUrl || imageUrl;
 
@@ -39,10 +39,18 @@ async function executeAgentRequest(req, res, next, resolvedPrompt) {
     const result = await runAgentPipeline({
       buffer: inputBuffer,
       prompt: resolvedPrompt,
+      options: {
+        keepNaturalShadow: typeof keepNaturalShadow === 'boolean' ? keepNaturalShadow : undefined,
+        qualityMode: qualityMode || 'balanced',
+      },
     });
 
     const meta = await sharp(result.buffer).metadata();
-    const uploaded = await uploadBuffer(result.buffer, { folder: 'agent', format: 'png' });
+    const uploaded = await uploadBuffer(result.buffer, {
+      folder: 'agent',
+      format: 'png',
+      preserveTransparency: true,
+    });
 
     let sheetUrl = null;
     if (result.category === 'passport' || generateSheet) {
@@ -56,7 +64,8 @@ async function executeAgentRequest(req, res, next, resolvedPrompt) {
     const record = existing
       ? await store.updateImage(existing._id, {
           processedUrl: uploaded.url,
-          thumbnailUrl: uploaded.url,
+          previewUrl: uploaded.previewUrl || uploaded.url,
+          thumbnailUrl: uploaded.previewUrl || uploaded.url,
           type: result.category || 'agent',
           prompt: resolvedPrompt,
           agentSteps: result.steps,
@@ -70,7 +79,8 @@ async function executeAgentRequest(req, res, next, resolvedPrompt) {
           userId: req.user._id,
           originalUrl: sourceUrl,
           processedUrl: uploaded.url,
-          thumbnailUrl: uploaded.url,
+          previewUrl: uploaded.previewUrl || uploaded.url,
+          thumbnailUrl: uploaded.previewUrl || uploaded.url,
           type: result.category || 'agent',
           prompt: resolvedPrompt,
           agentSteps: result.steps,

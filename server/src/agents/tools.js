@@ -8,8 +8,11 @@ const {
 } = require('../services/image.service');
 
 const TOOL_REGISTRY = {
-  async removeBackground(buffer) {
-    const res = await removeBackground(buffer);
+  async removeBackground(buffer, params = {}) {
+    const res = await removeBackground(buffer, {
+      qualityMode: params.qualityMode || 'balanced',
+      keepNaturalShadow: Boolean(params.keepNaturalShadow),
+    });
     return { buffer: res.buffer, detail: `Engine: ${res.provider}` };
   },
   async changeBackground(buffer, params = {}) {

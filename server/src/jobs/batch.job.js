@@ -6,6 +6,8 @@ const { removeBackground } = require('../services/ai.service');
 const { runAgentPipeline } = require('../agents/orchestrator.agent');
 const { createZipFromItems } = require('../services/image.service');
 
+const MAX_PARALLEL = 3;
+
 const OPERATION_PROMPTS = {
   amazon: 'Make it Amazon ready with pure white background and shadow',
   meesho: 'Make it Meesho ready product photo with pure white background',
@@ -21,44 +23,54 @@ async function processBatchJob(batchId) {
   const updatedItems = [...batch.items];
   let completed = 0;
   let failed = 0;
+  let nextIndex = 0;
 
-  for (let i = 0; i < updatedItems.length; i++) {
-    updatedItems[i].status = 'processing';
-    await store.updateBatch(batchId, { items: updatedItems });
+  async function runWorker() {
+    while (nextIndex < updatedItems.length) {
+      const idx = nextIndex++;
+      updatedItems[idx].status = 'processing';
+      await store.updateBatch(batchId, { items: updatedItems });
 
-    try {
-      const inputBuffer = await fetchUrlAsBuffer(updatedItems[i].originalUrl);
-      let outputBuffer;
+      try {
+        const inputBuffer = await fetchUrlAsBuffer(updatedItems[idx].originalUrl);
+        let outputBuffer;
 
-      if (batch.operation === 'bg-remove') {
-        const res = await removeBackground(inputBuffer);
-        outputBuffer = res.buffer;
-      } else {
-        const prompt = batch.prompt || OPERATION_PROMPTS[batch.operation] || 'Remove background and studio enhance';
-        const res = await runAgentPipeline({ buffer: inputBuffer, prompt });
-        outputBuffer = res.buffer;
+        if (batch.operation === 'bg-remove') {
+          const res = await removeBackground(inputBuffer, { qualityMode: 'balanced' });
+          outputBuffer = res.buffer;
+        } else {
+          const prompt =
+            batch.prompt || OPERATION_PROMPTS[batch.operation] || 'Remove background and studio enhance';
+          const res = await runAgentPipeline({ buffer: inputBuffer, prompt });
+          outputBuffer = res.buffer;
+        }
+
+        const uploaded = await uploadBuffer(outputBuffer, {
+          folder: 'batch',
+          format: 'png',
+          preserveTransparency: true,
+        });
+
+        updatedItems[idx].processedUrl = uploaded.url;
+        updatedItems[idx].status = 'done';
+        completed++;
+      } catch (err) {
+        updatedItems[idx].status = 'failed';
+        updatedItems[idx].error = err.message;
+        failed++;
       }
 
-      const uploaded = await uploadBuffer(outputBuffer, {
-        folder: 'batch',
-        format: 'png',
+      await store.updateBatch(batchId, {
+        items: updatedItems,
+        completed,
+        failed,
       });
-
-      updatedItems[i].processedUrl = uploaded.url;
-      updatedItems[i].status = 'done';
-      completed++;
-    } catch (err) {
-      updatedItems[i].status = 'failed';
-      updatedItems[i].error = err.message;
-      failed++;
     }
-
-    await store.updateBatch(batchId, {
-      items: updatedItems,
-      completed,
-      failed,
-    });
   }
+
+  // Run max 3 parallel workers at a time (prevents AI timeouts & keeps progress live)
+  const workerCount = Math.min(MAX_PARALLEL, updatedItems.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   let zipUrl = '';
   try {
@@ -67,7 +79,7 @@ async function processBatchJob(batchId) {
       zipUrl = zipRes.zipUrl;
     }
   } catch (err) {
-    console.warn('[Batch] ZIP creation failed:', err.message);
+    console.warn('batch: zip creation failed:', err.message);
   }
 
   await store.updateBatch(batchId, {
@@ -92,7 +104,7 @@ if (isRedisConfigured && redisConnection) {
     { connection: redisConnection }
   );
   batchWorker.on('failed', (job, err) => {
-    console.error(`[BullMQ] Batch job ${job?.id} failed:`, err.message);
+    console.error(`batch worker failed (${job?.id}):`, err.message);
   });
 }
 
@@ -101,10 +113,9 @@ async function enqueueBatchJob(batchId) {
     await batchQueue.add('process-batch', { batchId });
     return { mode: 'bullmq-redis' };
   }
-  // In-memory async execution fallback
   setImmediate(() => {
     processBatchJob(batchId).catch((err) => {
-      console.error('[Batch Fallback] Error:', err.message);
+      console.error('batch queue error:', err.message);
     });
   });
   return { mode: 'in-memory-async' };

@@ -131,12 +131,33 @@ async function planStepsWithOrchestrator(prompt) {
   return buildHeuristicPlan(prompt);
 }
 
-async function runAgentPipeline({ buffer, prompt }) {
+async function runAgentPipeline({ buffer, prompt, options = {} }) {
   const plan = await planStepsWithOrchestrator(prompt);
   let workingBuffer = buffer;
   const executedSteps = [];
+  const keepShadow = options.keepNaturalShadow;
+  const qualityMode = options.qualityMode || 'balanced';
 
-  for (const step of plan.steps) {
+  for (const rawStep of plan.steps) {
+    // Respect explicit Keep Natural Shadow = false on Product presets by swapping addShadow for pure white bg
+    const step =
+      rawStep.tool === 'addShadow' && keepShadow === false
+        ? {
+            tool: 'changeBackground',
+            label: 'Apply clean pure white backdrop (no shadow)',
+            params: { color: 'white' },
+          }
+        : rawStep.tool === 'removeBackground'
+          ? {
+              ...rawStep,
+              params: {
+                ...(rawStep.params || {}),
+                qualityMode,
+                keepNaturalShadow: false,
+              },
+            }
+          : rawStep;
+
     try {
       const res = await executeTool(step, workingBuffer);
       workingBuffer = res.buffer;
